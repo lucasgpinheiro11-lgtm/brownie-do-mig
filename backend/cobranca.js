@@ -152,12 +152,6 @@ async function dispararUnica(db, orderId) {
 
 // ── Disparo em massa (seg–sex 10h–17h) ───────────────────────────────────────
 async function dispararTodas(db) {
-  const now  = new Date();
-  const dow  = now.getDay();
-  const hour = now.getHours();
-  if (dow === 0 || dow === 6)   return { skipped: 'fim de semana', enviados: 0, falhas: 0, results: [] };
-  if (hour < 10 || hour >= 17) return { skipped: 'fora do horário permitido (10h–17h)', enviados: 0, falhas: 0, results: [] };
-
   const today  = todayStr();
   const pixKey = await getPixKey(db);
   // Inclui 'confirmado' pois o autoClassify pode não ter persistido o status no banco
