@@ -98,18 +98,10 @@ async function logCobranca(db, orderId, mensagem, status, tentativa) {
   });
 }
 
-// ── Verificações de limite ────────────────────────────────────────────────────
+// ── Conta tentativas anteriores (sem limites) ─────────────────────────────────
 async function checkarLimites(db, orderId) {
-  const today = todayStr();
   const { rows: [r1] } = await db.execute({ sql: `SELECT COUNT(*) as c FROM cobrancas_log WHERE order_id=? AND status='enviado'`, args: [orderId] });
-  const prev = Number(r1.c);
-  if (prev >= 3) throw new Error('Limite de 3 cobranças já atingido para este pedido');
-  const { rows: [r2] } = await db.execute({
-    sql:  `SELECT COUNT(*) as c FROM cobrancas_log WHERE order_id=? AND status='enviado' AND date(created_at/1000,'unixepoch','localtime')=?`,
-    args: [orderId, today],
-  });
-  if (Number(r2.c) > 0) throw new Error('Já foi enviada uma cobrança hoje para este pedido');
-  return prev + 1;
+  return Number(r1.c) + 1;
 }
 
 // ── Disparo único (manual — sem restrição de horário) ────────────────────────
@@ -170,15 +162,7 @@ async function dispararTodas(db) {
   const results = [];
 
   for (const order of orders) {
-    // Limite: máx 3 enviados, 1 por dia
     const { rows: [r1] } = await db.execute({ sql: `SELECT COUNT(*) as c FROM cobrancas_log WHERE order_id=? AND status='enviado'`, args: [order.id] });
-    if (Number(r1.c) >= 3) continue;
-    const { rows: [r2] } = await db.execute({
-      sql:  `SELECT COUNT(*) as c FROM cobrancas_log WHERE order_id=? AND status='enviado' AND date(created_at/1000,'unixepoch','localtime')=?`,
-      args: [order.id, today],
-    });
-    if (Number(r2.c) > 0) continue;
-
     const tentativa = Number(r1.c) + 1;
     const phone     = formatPhone(order.phone);
     if (!phone) continue;
