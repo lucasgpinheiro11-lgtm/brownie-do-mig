@@ -2,15 +2,27 @@
 
 const cron = require('node-cron');
 const { executarFluxo, encontrarFluxoParaCard, retomarExecucoesPendentes } = require('./flowEngine');
+const cobranca = require('../../cobranca');
 
 function iniciarScheduler(db) {
+  // Cobranças automáticas diárias às 14:00
+  cron.schedule('0 14 * * *', async () => {
+    console.log('[Scheduler] Disparando cobranças automáticas (14h)...');
+    try {
+      const result = await cobranca.dispararTodas(db);
+      console.log(`[Scheduler] Cobranças: ${result.enviados} enviadas, ${result.falhas} falhas`);
+    } catch (e) {
+      console.error('[Scheduler] Erro no disparo de cobranças:', e.message);
+    }
+  }, { timezone: 'America/Sao_Paulo' });
+
   // Execução diária às 08:00 — dispara fluxos para cards elegíveis
   cron.schedule('0 8 * * *', () => rodarFluxos(db), { timezone: 'America/Sao_Paulo' });
 
   // A cada 30 min — retoma execuções pausadas (nós de espera que já venceram)
   cron.schedule('*/30 * * * *', () => retomarExecucoesPendentes(db));
 
-  console.log('[Scheduler] Cron de fluxos iniciado (08h diário + retomada a cada 30min)');
+  console.log('[Scheduler] Cron iniciado (cobranças 14h + fluxos 08h + retomada 30min)');
 }
 
 async function rodarFluxos(db) {
