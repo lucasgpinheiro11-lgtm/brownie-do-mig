@@ -31,6 +31,7 @@ export function Kanban() {
   const [dragOver,  setDragOver]  = useState(null);
   const [cobrando,  setCobrando]  = useState(false);
   const [chatOrder, setChatOrder] = useState(null);
+  const [mobileSt,  setMobileSt]  = useState('todos');
 
   // ── Stats ─────────────────────────────────────────────────────────────────
   const todayStr = new Date().toISOString().split('T')[0];
@@ -45,6 +46,10 @@ export function Kanban() {
     if (srch && !o.name.toLowerCase().includes(srch.toLowerCase()) && !(o.phone||'').includes(srch)) return false;
     return true;
   });
+
+  const statusCounts = {};
+  COLS.forEach(col => { statusCounts[col.id] = visible.filter(o => o.status === col.id).length; });
+  const mobileVisible = mobileSt === 'todos' ? visible : visible.filter(o => o.status === mobileSt);
 
   // ── Drag & drop ───────────────────────────────────────────────────────────
   function onDragStart(id) { setDragId(id); }
@@ -146,11 +151,11 @@ export function Kanban() {
         <div className="sdiv" />
         <div className="si"><div className="sl" style={{color:'rgba(255,160,0,.8)'}}>Vencidos</div><div className="sv" style={{color:'#FFB74D'}}>{vencCount}</div></div>
         <div style={{ marginLeft:'auto', display:'flex', gap:7 }}>
-          <button className="btn btn-sm btn-outline" style={{color:'rgba(255,255,255,.7)',borderColor:'rgba(255,255,255,.2)'}} onClick={exportCSV}>📥 CSV</button>
+          <button className="btn btn-sm btn-outline hide-mobile" style={{color:'rgba(255,255,255,.7)',borderColor:'rgba(255,255,255,.2)'}} onClick={exportCSV}>📥 CSV</button>
           <button className="btn btn-sm" style={{background:'#25D366',color:'#fff',border:'none'}} onClick={cobrarTodas} disabled={cobrando}>
             {cobrando ? 'Enviando...' : '🔔 Cobrar todos'}
           </button>
-          <button className="btn btn-gold btn-sm" onClick={openNew}>+ Nova Conta</button>
+          <button className="btn btn-gold btn-sm hide-mobile" onClick={openNew}>+ Nova Conta</button>
         </div>
       </div>
 
@@ -169,8 +174,8 @@ export function Kanban() {
         </div>
       </div>
 
-      {/* Kanban board */}
-      <div className="kw">
+      {/* ── Desktop board ───────────────────────────────────────────────── */}
+      <div className="kw kb-desktop">
         <div className="kb">
           {COLS.map(col => {
             const colOrders = visible.filter(o => o.status === col.id);
@@ -208,6 +213,54 @@ export function Kanban() {
           })}
         </div>
       </div>
+
+      {/* ── Mobile board ────────────────────────────────────────────────── */}
+      <div className="kb-mobile">
+        {/* Status chips */}
+        <div className="kb-st-bar">
+          <button
+            className={`kb-st-chip${mobileSt==='todos'?' active':''}`}
+            onClick={() => setMobileSt('todos')}
+          >
+            Todos <span className="kb-st-count">{visible.length}</span>
+          </button>
+          {COLS.map(col => (
+            <button
+              key={col.id}
+              className={`kb-st-chip${mobileSt===col.id?' active':''}`}
+              style={mobileSt===col.id ? { background:col.bg, color:col.tc, borderColor:col.tc } : {}}
+              onClick={() => setMobileSt(col.id)}
+            >
+              {col.label} <span className="kb-st-count">{statusCounts[col.id]}</span>
+            </button>
+          ))}
+        </div>
+
+        {/* Cards list */}
+        <div className="kb-mobile-list">
+          {mobileVisible.length === 0 ? (
+            <div className="kb-mobile-empty">Nenhum pedido encontrado 🍫</div>
+          ) : (
+            mobileVisible.map(o => (
+              <KanbanCard
+                key={o.id}
+                order={o}
+                onDragStart={() => {}}
+                onEdit={() => openEdit(o.id)}
+                onDelete={() => deleteOrder(o.id)}
+                onMarkPaid={() => markPaid(o.id)}
+                onPix={() => setPixOrder(o)}
+                onWA={() => sendWA(o)}
+                onCobrar={() => cobrarUm(o.id)}
+                onChat={() => setChatOrder(o)}
+              />
+            ))
+          )}
+        </div>
+      </div>
+
+      {/* ── FAB (mobile only) ───────────────────────────────────────────── */}
+      <button className="fab" onClick={openNew} aria-label="Nova conta">+</button>
 
       <OrderModal    isOpen={showOrder}    onClose={()=>setShowOrder(false)} editId={editId} />
       <PixModal      isOpen={!!pixOrder}   onClose={()=>setPixOrder(null)}  order={pixOrder} />
