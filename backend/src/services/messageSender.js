@@ -2,14 +2,17 @@
 
 const axios = require('axios');
 
-const zapClient = axios.create({
-  baseURL: 'https://api.zap-api.tech/v1',
-  headers: { 'Content-Type': 'application/json' },
-  timeout: 15000,
-});
+function baseURL() { return process.env.EVOLUTION_API_URL; }
+function apiKey() { return process.env.EVOLUTION_API_KEY; }
+function instanceName() { return process.env.EVOLUTION_INSTANCE_NAME || 'brownie'; }
 
-function token() { return process.env.ZAP_API_TOKEN; }
-function instanceId() { return process.env.ZAP_API_INSTANCE; }
+function client() {
+  return axios.create({
+    baseURL: baseURL(),
+    headers: { 'Content-Type': 'application/json', apikey: apiKey() },
+    timeout: 15000,
+  });
+}
 
 function formatPhone(phone) {
   let digits = String(phone).replace(/\D/g, '').replace(/^0/, '');
@@ -19,19 +22,22 @@ function formatPhone(phone) {
 }
 
 async function sendText(phone, text) {
-  const { data } = await zapClient.post(
-    `/instances/${instanceId()}/send`,
-    { phone: formatPhone(phone), type: 'text', body: text },
-    { headers: { Authorization: `Bearer ${token()}` } }
+  const { data } = await client().post(
+    `/message/sendText/${instanceName()}`,
+    { number: formatPhone(phone), text }
   );
   return data;
 }
 
 async function sendMedia(phone, mediaUrl, caption = '') {
-  const { data } = await zapClient.post(
-    `/instances/${instanceId()}/messages`,
-    { phone: formatPhone(phone), type: 'image', url: mediaUrl, caption },
-    { headers: { Authorization: `Bearer ${token()}` } }
+  const { data } = await client().post(
+    `/message/sendMedia/${instanceName()}`,
+    {
+      number: formatPhone(phone),
+      mediatype: 'image',
+      media: mediaUrl,
+      caption,
+    }
   );
   return data;
 }

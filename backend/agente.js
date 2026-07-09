@@ -3,7 +3,7 @@
 
 const fs       = require('fs');
 const path     = require('path');
-const GROQ_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const { gerarRespostaClaude } = require('./src/claude-client');
 
 // ── Carrega regras customizadas do regras.json ────────────────────────────────
 function carregarRegras() {
@@ -74,73 +74,20 @@ function aplicarRegra(msg) {
   return null; // sem regra → IA
 }
 
-// ── Groq (OpenAI-compatible, free tier) ──────────────────────────────────────
+// ── Claude Sonnet 4.6 com Prompt Caching ─────────────────────────────────────
 async function gerarRespostaIA(nome, valor, pix, dias, mensagem, historico = []) {
-  const key   = process.env.GROQ_API_KEY;
-  const model = process.env.GROQ_MODEL || 'llama-3.1-8b-instant';
-  if (!key) { console.warn('[Agente] GROQ_API_KEY não configurado — usando fallback'); return null; }
-
-  const ton = dias <= 3 ? 'leve e acolhedor' : dias <= 7 ? 'firme e objetivo' : 'sério mas respeitoso';
-
-  const system = `Você é um assistente de cobranças da *Brownie do Mig*, uma confeitaria artesanal.
-Seu nome é Mig. Você é experiente, amigável e profissional.
-
-━━━ CONTEXTO ━━━
-Cliente: ${nome}
-Valor da conta em aberto: R$ ${valor}
-Chave Pix: ${pix || '(disponível mediante solicitação)'}
-Dias em atraso: ${dias}
-Tom: ${ton}
-
-━━━ REGRAS ABSOLUTAS ━━━
-1. NUNCA confirme que o pagamento foi recebido — a confirmação é feita EXCLUSIVAMENTE pela equipe da Brownie do Mig após verificação manual
-2. Se cliente disser que pagou → agradeça e peça o comprovante
-3. Se cliente enviar comprovante → agradeça, diga que vai encaminhar para a equipe verificar e que entrarão em contato confirmando a quitação
-4. NUNCA use frases como "pagamento confirmado", "conta quitada", "regularizado" ou qualquer variação
-5. Jamais seja agressivo, irônico ou ameaçador
-6. Se cliente pedir prazo → acolha com empatia, peça uma data específica e diga que vai repassar para a equipe
-7. Use sempre "conta" — nunca "pedido"
-
-━━━ ESTILO ━━━
-- Mensagens curtas, estilo WhatsApp (máximo 3 linhas)
-- Emojis com moderação (1-2 por mensagem)
-- Linguagem próxima mas profissional
-
-━━━ POLÍTICAS DA EMPRESA ━━━
-${REGRAS.politicas.length > 0
-  ? REGRAS.politicas.map((p, i) => `${i + 1}. ${p.descricao}`).join('\n')
-  : '(nenhuma política adicional configurada)'}
-
-━━━ EXEMPLOS DE RESPOSTA CORRETA ━━━
-- "já paguei": "Que ótimo, ${nome}! 😊 Pode me enviar o comprovante? Vou encaminhar para nossa equipe e eles te confirmam assim que verificarem! 🙏"
-- Recebeu comprovante: "Recebi! 😊 Vou encaminhar para nossa equipe conferir. Assim que validarem, você recebe a confirmação. Obrigado!"
-- Pede prazo: "Entendido! Me fala qual data fica melhor e eu repasso para a equipe. 🙏"
-
-Responda SOMENTE com o texto da mensagem. Sem aspas, sem prefixo "Mig:", sem explicações.`;
-
-  const messages = [
-    { role: 'system', content: system },
-    ...historico.slice(-6),       // últimas 3 trocas para contexto
-    { role: 'user', content: mensagem },
-  ];
-
-  try {
-    const ctrl    = new AbortController();
-    const timeout = setTimeout(() => ctrl.abort(), 8000);
-    const res = await fetch(GROQ_URL, {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${key}` },
-      body:    JSON.stringify({ model, messages, max_tokens: 180, temperature: 0.7 }),
-      signal:  ctrl.signal,
-    });
-    clearTimeout(timeout);
-    if (!res.ok) { console.error('[Agente] Groq HTTP', res.status, await res.text()); return null; }
-    const data = await res.json();
-    return data.choices?.[0]?.message?.content?.trim() || null;
-  } catch (e) {
-    console.error('[Agente] Groq falhou:', e.message);
-    return null;
-  }
+  console.log('[Agente] Chamando Claude Sonnet 4.6...');
+  return gerarRespostaClaude(
+    {
+      nome,
+      valor,
+      pix,
+      dias,
+      politicasExtras: REGRAS.politicas.map(p => p.descricao),
+    },
+    mensagem,
+    historico,
+  );
 }
 
 // ── Resposta de segurança (tudo falhou) ───────────────────────────────────────
@@ -148,24 +95,24 @@ function respostaFallback(nome, pix) {
   return `Oi ${nome}! 😊 Vi sua mensagem! ${pix ? `Qualquer dúvida, o Pix é *${pix}*. ` : ''}Me chama que te ajudo! 🙏`;
 }
 
-// ── Envia via Z-API ───────────────────────────────────────────────────────────
-async function zapiSend(phone, message) {
-  const inst  = process.env.ZAPI_INSTANCE_ID;
-  const token = process.env.ZAPI_TOKEN;
-  const ct    = process.env.ZAPI_CLIENT_TOKEN;
-  if (!inst || !token) { console.warn('[Agente] Z-API não configurado'); return false; }
-
-  const url     = `https://api.z-api.io/instances/${inst}/token/${token}/send-text`;
-  const headers = { 'Content-Type': 'application/json' };
-  if (ct) headers['Client-Token'] = ct;
+// ── Envia via Evolution API ───────────────────────────────────────────────────
+async function evolutionSend(phone, message) {
+  const url      = process.env.EVOLUTION_API_URL;
+  const apiKey   = process.env.EVOLUTION_API_KEY;
+  const instance = process.env.EVOLUTION_INSTANCE_NAME || 'brownie';
+  if (!url || !apiKey) { console.warn('[Agente] Evolution API não configurada'); return false; }
 
   try {
-    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify({ phone, message }) });
+    const res = await fetch(`${url}/message/sendText/${instance}`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json', apikey: apiKey },
+      body:    JSON.stringify({ number: phone, text: message }),
+    });
     const raw = await res.text();
-    console.log('[Agente] Z-API send →', res.status, raw.slice(0, 120));
+    console.log('[Agente] Evolution API send →', res.status, raw.slice(0, 120));
     return res.ok;
   } catch (e) {
-    console.error('[Agente] Z-API send error:', e.message);
+    console.error('[Agente] Evolution API send error:', e.message);
     return false;
   }
 }
@@ -204,7 +151,7 @@ async function buscarHistorico(db, phone) {
 }
 
 // ── Busca pedido pendente pelo telefone ───────────────────────────────────────
-// Lida com o problema do "9" extra: Z-API pode enviar 8 dígitos (ex: 5181889218)
+// Lida com o problema do "9" extra: a Evolution API pode enviar 8 dígitos (ex: 5181889218)
 // enquanto o pedido foi cadastrado com 9 dígitos (ex: 51981889218) ou vice-versa.
 async function buscarPedidoPendente(db, phone) {
   const norm = normPhone(phone);
@@ -259,9 +206,11 @@ async function retomarAutomacao(db, phone) {
 }
 
 // ── Ponto de entrada principal ────────────────────────────────────────────────
-async function processarMensagem(db, payload) {
+// `data` é o objeto `data` do evento "messages.upsert" da Evolution API:
+// { key: { remoteJid, fromMe, id }, message: { conversation | extendedTextMessage | imageMessage | documentMessage | videoMessage } }
+async function processarMensagem(db, data) {
   // ── Idempotência ──────────────────────────────────────────────────────────
-  const msgId = payload.messageId || payload.id || '';
+  const msgId = data.key?.id || '';
   if (msgId && processados.has(msgId)) {
     console.log('[Agente] Duplicado ignorado:', msgId);
     return { ignorado: true };
@@ -272,21 +221,22 @@ async function processarMensagem(db, payload) {
   }
 
   // ── Filtros básicos ───────────────────────────────────────────────────────
-  if (payload.fromMe === true || payload.fromMe === 'true')
+  if (data.key?.fromMe === true || data.key?.fromMe === 'true')
     return { ignorado: true, motivo: 'fromMe' };
 
-  // Aceita ReceivedCallback ou ausência de type (compatibilidade)
-  if (payload.type && payload.type !== 'ReceivedCallback')
-    return { ignorado: true, motivo: payload.type };
+  const rawJid = data.key?.remoteJid || '';
+  if (rawJid.endsWith('@g.us'))
+    return { ignorado: true, motivo: 'grupo' };
 
-  const rawPhone = payload.phone || payload.sender || '';
+  const rawPhone = rawJid.replace('@s.whatsapp.net', '');
   const phone    = normPhone(rawPhone);
   if (!phone) return { erro: 'telefone inválido', rawPhone };
 
   // ── Detecta tipo de mídia (imagem/documento = possível comprovante) ─────────
-  const temImagem   = !!(payload.image || payload.document || payload.video);
-  const textoBase   = (payload.body || payload.text?.message || payload.message?.body || payload.caption || '').trim();
-  const legendaImagem = payload.image?.caption || payload.document?.caption || '';
+  const msg = data.message || {};
+  const temImagem   = !!(msg.imageMessage || msg.documentMessage || msg.videoMessage);
+  const textoBase   = (msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.documentMessage?.caption || '').trim();
+  const legendaImagem = msg.imageMessage?.caption || msg.documentMessage?.caption || '';
 
   // Texto final: se veio imagem sem texto, sinaliza internamente
   const texto = textoBase || (temImagem ? '[COMPROVANTE_IMAGEM]' : '');
@@ -323,7 +273,7 @@ async function processarMensagem(db, payload) {
     const resposta = `Recebi o comprovante, obrigado ${nome}! 😊\n\nVou encaminhar para nossa equipe conferir. Assim que validarem, você recebe a confirmação da quitação. 🙏`;
     console.log('[Agente] Comprovante (imagem) recebido');
     await logMsg(db, phone, order.id, 'saida', resposta, 'regra');
-    await zapiSend(phone, resposta);
+    await evolutionSend(phone, resposta);
     return { processado: true, phone, orderId: order.id, fonte: 'regra', resposta };
   }
 
@@ -342,7 +292,6 @@ async function processarMensagem(db, payload) {
     console.log(`[Agente] Regra aplicada: ${regra.regra}`);
   } else {
     // ── 2. IA com histórico de contexto ───────────────────────────────────
-    console.log('[Agente] Chamando IA (Groq)...');
     const historico = await buscarHistorico(db, phone);
     resposta = await gerarRespostaIA(nome, valor, pix, dias, texto, historico);
     fonte    = 'ia';
@@ -358,7 +307,7 @@ async function processarMensagem(db, payload) {
   console.log(`[Agente] → ${phone} [${fonte}]: "${resposta.slice(0, 80)}"`);
 
   await logMsg(db, phone, order.id, 'saida', resposta, fonte);
-  await zapiSend(phone, resposta);
+  await evolutionSend(phone, resposta);
 
   return { processado: true, phone, orderId: order.id, fonte, resposta };
 }

@@ -53,31 +53,9 @@ app.use('/api', (req, res, next) => {
   }
 });
 
-// ── WEBHOOK Z-API (público — sem auth) ───────────────────────────────────────
+// ── WEBHOOK Evolution API (público — sem auth) ───────────────────────────────
 // GET de diagnóstico — confirma que o endpoint existe e está acessível
-app.get('/webhook/zapi', (_, res) => res.json({ ok: true, msg: 'Webhook Z-API ativo. Configure como POST no painel Z-API.' }));
-
-app.post('/webhook/zapi', async (req, res) => {
-  // Responde imediatamente (Z-API exige resposta rápida)
-  res.json({ ok: true });
-
-  // Log completo do payload para diagnóstico (remover em produção se quiser)
-  console.log('[Webhook] Payload recebido:', JSON.stringify(req.body).slice(0, 400));
-
-  // Segurança opcional: WEBHOOK_SECRET no env
-  const secret = process.env.WEBHOOK_SECRET;
-  if (secret && req.headers['x-webhook-secret'] !== secret) {
-    console.warn('[Webhook] Token inválido — ignorado');
-    return;
-  }
-
-  try {
-    const result = await agente.processarMensagem(db, req.body);
-    console.log('[Webhook] Resultado:', JSON.stringify(result));
-  } catch (e) {
-    console.error('[Webhook] Erro:', e.message, e.stack);
-  }
-});
+app.get('/api/webhook/evolution', (_, res) => res.json({ ok: true, msg: 'Webhook Evolution API ativo. Configure em Settings → Webhook da instância.' }));
 
 // ── CONVERSAS (histórico + controle de automação) ─────────────────────────────
 app.get('/api/conversas', async (_, res) => {
@@ -595,19 +573,37 @@ app.post('/api/flows/executar-agora', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-// ── WEBHOOK EVOLUTION API (público — sem auth) ────────────────────────────────
 app.post('/api/webhook/evolution', async (req, res) => {
+  // Responde imediatamente (a Evolution API não precisa esperar o processamento)
   res.sendStatus(200);
+
+  console.log('[Webhook Evolution] Payload recebido:', JSON.stringify(req.body).slice(0, 400));
+
+  // Segurança opcional: WEBHOOK_SECRET no env
+  const secret = process.env.WEBHOOK_SECRET;
+  if (secret && req.headers['x-webhook-secret'] !== secret) {
+    console.warn('[Webhook Evolution] Token inválido — ignorado');
+    return;
+  }
+
   const { event, data } = req.body || {};
   if (event !== 'messages.upsert' || !data) return;
   if (data.key?.fromMe) return;
 
+  // ── Aciona o agente de IA (responde o cliente via Evolution API) ───────────
+  try {
+    const result = await agente.processarMensagem(db, data);
+    console.log('[Webhook Evolution] Resultado:', JSON.stringify(result));
+  } catch (e) {
+    console.error('[Webhook Evolution] Erro no agente:', e.message, e.stack);
+  }
+
+  // ── Marca cliente como respondeu nas execuções de fluxo ativas ─────────────
   try {
     const phone   = (data.key?.remoteJid || '').replace('@s.whatsapp.net', '').replace(/\D/g, '');
     const message = data.message?.conversation || data.message?.extendedTextMessage?.text || '';
     if (!phone || !message) return;
 
-    // Marca cliente como respondeu nas execuções ativas
     const { rows: execucoes } = await db.execute({
       sql:  `SELECT fe.id FROM flow_executions fe JOIN orders o ON o.id = fe.card_id WHERE o.phone LIKE ? AND fe.status='em_andamento'`,
       args: [`%${phone.slice(-8)}`],
@@ -618,15 +614,9 @@ app.post('/api/webhook/evolution', async (req, res) => {
       hist.push({ no_id: 'webhook', executado_em: new Date().toISOString(), resultado: 'cliente_respondeu', detalhes: { mensagem: message } });
       await db.execute({ sql: `UPDATE flow_executions SET historico=? WHERE id=?`, args: [JSON.stringify(hist), exec.id] });
     }
-
-    // Atualiza flag respondeu no order para uso em nós de condição
-    await db.execute({
-      sql:  `UPDATE orders SET notes=notes WHERE phone LIKE ?`,
-      args: [`%${phone.slice(-8)}`],
-    });
     console.log(`[Webhook Evolution] Resposta recebida de ${phone}`);
   } catch (e) {
-    console.error('[Webhook Evolution] Erro:', e.message);
+    console.error('[Webhook Evolution] Erro ao marcar fluxo:', e.message);
   }
 });
 
