@@ -4,18 +4,26 @@ import { useApp } from '../context/AppContext.jsx';
 import * as api from '../lib/api.js';
 
 const POLL_INTERVAL_MS = 3000;
+// O QR Code da Evolution API expira rapidamente — busca um novo periodicamente
+// enquanto a instância não conectar, para o usuário nunca escanear um QR vencido.
+const QR_REFRESH_MS = 25000;
 
 export function WaConnectModal({ isOpen, onClose }) {
   const { toast } = useApp();
   const [status, setStatus]   = useState('idle'); // idle | connecting | open | error
   const [qrCode, setQrCode]   = useState(null);
   const [loading, setLoading] = useState(false);
-  const pollRef = useRef(null);
+  const pollRef      = useRef(null);
+  const qrRefreshRef  = useRef(null);
 
   function stopPolling() {
     if (pollRef.current) {
       clearInterval(pollRef.current);
       pollRef.current = null;
+    }
+    if (qrRefreshRef.current) {
+      clearInterval(qrRefreshRef.current);
+      qrRefreshRef.current = null;
     }
   }
 
@@ -43,17 +51,24 @@ export function WaConnectModal({ isOpen, onClose }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
-  async function handleConnect() {
-    setLoading(true);
+  async function fetchQr(showErrors = true) {
     try {
       const data   = await api.connectWhatsApp();
       const base64 = data?.qrcode?.base64 || data?.base64;
       if (base64) setQrCode(base64);
       setStatus('connecting');
-      stopPolling();
-      pollRef.current = setInterval(checkStatus, POLL_INTERVAL_MS);
     } catch (e) {
-      toast('❌ ' + e.message);
+      if (showErrors) toast('❌ ' + e.message);
+    }
+  }
+
+  async function handleConnect() {
+    setLoading(true);
+    try {
+      await fetchQr();
+      stopPolling();
+      pollRef.current      = setInterval(checkStatus, POLL_INTERVAL_MS);
+      qrRefreshRef.current  = setInterval(() => fetchQr(false), QR_REFRESH_MS);
     } finally {
       setLoading(false);
     }
@@ -117,7 +132,8 @@ export function WaConnectModal({ isOpen, onClose }) {
             style={{ borderRadius: 'var(--rs)', border: '1px solid var(--cd)' }}
           />
           <p style={{ fontSize: 11, color: 'var(--tm)', marginTop: 8 }}>
-            Abra o WhatsApp no celular → Aparelhos conectados → Conectar um aparelho
+            Abra o WhatsApp no celular → Aparelhos conectados → Conectar um aparelho.<br />
+            O código se renova sozinho a cada {QR_REFRESH_MS / 1000}s — escaneie assim que aparecer.
           </p>
         </div>
       )}
