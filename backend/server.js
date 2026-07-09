@@ -647,8 +647,13 @@ app.post('/api/webhook/evolution', async (req, res) => {
 
   // ── Aciona o agente de IA (responde o cliente via Evolution API) ───────────
   try {
-    const result = await agente.processarMensagem(db, data);
-    console.log('[Webhook Evolution] Resultado:', JSON.stringify(result));
+    const { rows: [pausado] } = await db.execute(`SELECT value FROM config WHERE key='agente_pausado'`);
+    if (pausado?.value === '1') {
+      console.log('[Webhook Evolution] Agente pausado — ignorando mensagem');
+    } else {
+      const result = await agente.processarMensagem(db, data);
+      console.log('[Webhook Evolution] Resultado:', JSON.stringify(result));
+    }
   } catch (e) {
     console.error('[Webhook Evolution] Erro no agente:', e.message, e.stack);
   }
