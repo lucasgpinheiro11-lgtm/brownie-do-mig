@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useApp } from '../context/AppContext.jsx';
 import { ConfigModal } from './ConfigModal.jsx';
 import { WaMsgsModal } from './WaMsgsModal.jsx';
+import { WaConnectModal } from './WaConnectModal.jsx';
 import * as api from '../lib/api.js';
 
 const TABS = [
@@ -16,8 +17,9 @@ const TABS = [
 
 export function Nav({ tab, setTab, user, onLogout }) {
   const { config, toast, refreshAll } = useApp();
-  const [showCfg, setShowCfg]   = useState(false);
-  const [showWa,  setShowWa]    = useState(false);
+  const [showCfg,     setShowCfg]     = useState(false);
+  const [showWa,      setShowWa]      = useState(false);
+  const [showWaConnect, setShowWaConnect] = useState(false);
 
   async function exportBackup() {
     try {
@@ -80,6 +82,13 @@ export function Nav({ tab, setTab, user, onLogout }) {
             💬 Msgs WA
           </button>
           <button
+            className="btn btn-sm"
+            style={{ background: '#128C7E', color: '#fff', border: 'none' }}
+            onClick={() => setShowWaConnect(true)}
+          >
+            📲 Conectar WA
+          </button>
+          <button
             className="btn btn-sm btn-outline"
             style={{ color: 'rgba(255,255,255,.7)', borderColor: 'rgba(255,255,255,.2)' }}
             onClick={exportBackup}
@@ -112,6 +121,7 @@ export function Nav({ tab, setTab, user, onLogout }) {
 
       <ConfigModal isOpen={showCfg} onClose={() => setShowCfg(false)} />
       <WaMsgsModal isOpen={showWa}  onClose={() => setShowWa(false)} />
+      <WaConnectModal isOpen={showWaConnect} onClose={() => setShowWaConnect(false)} />
     </>
   );
 }

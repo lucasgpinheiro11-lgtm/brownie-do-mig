@@ -75,6 +75,11 @@ export const createCobrancaTemplate  = (data)   => req('/cobranca-templates',   
 export const updateCobrancaTemplate  = (id, data) => req(`/cobranca-templates/${id}`, { method:'PUT',    body: data });
 export const deleteCobrancaTemplate  = (id)     => req(`/cobranca-templates/${id}`, { method:'DELETE' });
 
+// WhatsApp (conexão da instância Evolution API)
+export const getWhatsAppStatus  = ()  => req('/whatsapp/status');
+export const connectWhatsApp    = ()  => req('/whatsapp/connect', { method: 'POST' });
+export const logoutWhatsApp     = ()  => req('/whatsapp/logout',  { method: 'POST' });
+
 // Conversas (agente IA)
 export const getConversaMensagens = (phone)  => req(`/conversas/${encodeURIComponent(phone)}/mensagens`);
 export const retomarAutomacao     = (phone)  => req(`/conversas/${encodeURIComponent(phone)}/retomar`, { method:'POST' });

@@ -41,7 +41,7 @@ app.post('/api/auth/login', (req, res) => {
 
 // ── AUTH MIDDLEWARE ───────────────────────────────────────────────────────────
 app.use('/api', (req, res, next) => {
-  if (req.path.startsWith('/auth/')) return next();
+  if (req.path.startsWith('/auth/') || req.path.startsWith('/webhook/')) return next();
   const auth = req.headers.authorization;
   if (!auth || !auth.startsWith('Bearer '))
     return res.status(401).json({ error: 'Não autenticado' });
@@ -56,6 +56,61 @@ app.use('/api', (req, res, next) => {
 // ── WEBHOOK Evolution API (público — sem auth) ───────────────────────────────
 // GET de diagnóstico — confirma que o endpoint existe e está acessível
 app.get('/api/webhook/evolution', (_, res) => res.json({ ok: true, msg: 'Webhook Evolution API ativo. Configure em Settings → Webhook da instância.' }));
+
+// ── CONEXÃO WHATSAPP (Evolution API — autenticado) ────────────────────────────
+const EVO_URL      = () => process.env.EVOLUTION_API_URL;
+const EVO_KEY      = () => process.env.EVOLUTION_API_KEY;
+const EVO_INSTANCE = () => process.env.EVOLUTION_INSTANCE_NAME || 'brownie';
+
+async function evoRequest(path, { method = 'GET', body } = {}) {
+  if (!EVO_URL() || !EVO_KEY()) throw new Error('Evolution API não configurada (EVOLUTION_API_URL / EVOLUTION_API_KEY)');
+  const res  = await fetch(`${EVO_URL()}${path}`, {
+    method,
+    headers: { 'Content-Type': 'application/json', apikey: EVO_KEY() },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) {
+    const message = data?.message || data?.error || `Evolution API erro ${res.status}`;
+    throw new Error(Array.isArray(message) ? message.join(', ') : message);
+  }
+  return data;
+}
+
+app.get('/api/whatsapp/status', async (_, res) => {
+  try {
+    const data = await evoRequest(`/instance/connectionState/${EVO_INSTANCE()}`);
+    res.json(data);
+  } catch (e) {
+    res.status(200).json({ instance: { instanceName: EVO_INSTANCE(), state: 'close' } });
+  }
+});
+
+app.post('/api/whatsapp/connect', async (req, res) => {
+  try {
+    let data;
+    try {
+      data = await evoRequest('/instance/create', {
+        method: 'POST',
+        body: { instanceName: EVO_INSTANCE(), integration: 'WHATSAPP-BAILEYS', qrcode: true },
+      });
+    } catch {
+      data = await evoRequest(`/instance/connect/${EVO_INSTANCE()}`);
+    }
+    res.json(data);
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
+});
+
+app.post('/api/whatsapp/logout', async (req, res) => {
+  try {
+    const data = await evoRequest(`/instance/logout/${EVO_INSTANCE()}`, { method: 'DELETE' });
+    res.json(data);
+  } catch (e) {
+    res.status(502).json({ error: e.message });
+  }
+});
 
 // ── CONVERSAS (histórico + controle de automação) ─────────────────────────────
 app.get('/api/conversas', async (_, res) => {
