@@ -33,6 +33,7 @@ export const createOrder  = (data)     => req('/orders',          { method:'POST
 export const updateOrder  = (id, data) => req(`/orders/${id}`,    { method:'PUT',    body: data });
 export const deleteOrder  = (id)       => req(`/orders/${id}`,    { method:'DELETE' });
 export const payOrder     = (id)       => req(`/orders/${id}/pay`,{ method:'POST' });
+export const enviarN1     = (id)       => req(`/orders/${id}/n1`, { method:'POST' });
 export const addSale      = (id, data) => req(`/orders/${id}/sales`,           { method:'POST',   body: data });
 export const deleteSale   = (oid, sid) => req(`/orders/${oid}/sales/${sid}`,   { method:'DELETE' });
 

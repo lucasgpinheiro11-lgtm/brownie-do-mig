@@ -16,6 +16,7 @@ const COLS = [
   { id:'confirmado', label:'✅ Confirmado',   bg:'#E3F2FD', tc:'#0D47A1' },
   { id:'avencer',    label:'⏰ A Vencer',     bg:'#FFF8E1', tc:'#F57F17' },
   { id:'vencido',    label:'🔴 Vencido',      bg:'#FFEBEE', tc:'#C62828' },
+  { id:'n1',         label:'📞 Cobrança N1',  bg:'#EFEBE9', tc:'#4E342E' },
   { id:'pago',       label:'💰 Pago',         bg:'#E8F5E9', tc:'#1B5E20' },
   { id:'cancelado',  label:'❌ Cancelado',    bg:'#FAFAFA', tc:'#555'    },
 ];
@@ -61,6 +62,12 @@ export function Kanban() {
     if (!dragId) return;
     const o = orders.find(x => x.id === dragId);
     if (!o || o.status === colId) { setDragId(null); return; }
+    if (colId === 'n1') {
+      setDragId(null);
+      if (o.status !== 'vencido') { toast('⚠️ Só pedidos vencidos podem ir para a cobrança N1'); return; }
+      await enviarN1(o.id);
+      return;
+    }
     try {
       if (colId === 'pago' && o.status !== 'pago') {
         await api.payOrder(o.id);
@@ -84,6 +91,17 @@ export function Kanban() {
       await api.payOrder(id);
       await refreshOrders();
       toast('💰 Conta quitada! ' + o.name);
+    } catch (e) { toast('❌ ' + e.message); }
+  }
+
+  async function enviarN1(id) {
+    const o = orders.find(x => x.id === id);
+    if (!o) return;
+    if (!confirm(`Transferir ${o.name} (${fRDec(o.total)}) para a cobrança N1?\nUm resumo será enviado por WhatsApp ao responsável.`)) return;
+    try {
+      await api.enviarN1(id);
+      await refreshOrders();
+      toast('📞 Enviado para cobrança N1 — ' + o.name);
     } catch (e) { toast('❌ ' + e.message); }
   }
 
@@ -204,6 +222,7 @@ export function Kanban() {
                       onPix={() => setPixOrder(o)}
                       onWA={() => sendWA(o)}
                       onCobrar={() => cobrarUm(o.id)}
+                      onN1={() => enviarN1(o.id)}
                       onChat={() => setChatOrder(o)}
                     />
                   ))}
@@ -252,6 +271,7 @@ export function Kanban() {
                 onPix={() => setPixOrder(o)}
                 onWA={() => sendWA(o)}
                 onCobrar={() => cobrarUm(o.id)}
+                onN1={() => enviarN1(o.id)}
                 onChat={() => setChatOrder(o)}
               />
             ))
@@ -270,7 +290,7 @@ export function Kanban() {
 }
 
 // ── Kanban Card ───────────────────────────────────────────────────────────────
-function KanbanCard({ order: o, onDragStart, onEdit, onDelete, onMarkPaid, onPix, onWA, onCobrar, onChat }) {
+function KanbanCard({ order: o, onDragStart, onEdit, onDelete, onMarkPaid, onPix, onWA, onCobrar, onN1, onChat }) {
   const pc = PAYMENT_COLORS[o.payment] || ['#f5f5f5','#555'];
   const payLbl = PAYMENT_LABELS[o.payment] || o.payment;
   const d = daysDiff(o.date);
@@ -340,6 +360,9 @@ function KanbanCard({ order: o, onDragStart, onEdit, onDelete, onMarkPaid, onPix
         )}
         {['vencido','avencer'].includes(o.status) && (
           <button className="ca" style={{background:'#E8F5E9',color:'#2E7D32'}} onClick={onCobrar}>🔔 Cobrar</button>
+        )}
+        {o.status === 'vencido' && (
+          <button className="ca" style={{background:'#EFEBE9',color:'#4E342E'}} onClick={onN1}>📞 N1</button>
         )}
         {o.payment === 'pix' && o.status !== 'pago' && (
           <button className="ca ca-pix" onClick={onPix}>🔵 Pix</button>

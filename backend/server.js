@@ -6,6 +6,7 @@ const cobranca = require('./cobranca.js');
 const agente   = require('./agente.js');
 const { iniciarScheduler, rodarFluxos } = require('./src/services/scheduler');
 const { retomarExecucoesPendentes }      = require('./src/services/flowEngine');
+const { sendText }                       = require('./src/services/messageSender');
 
 // ── AUTH ──────────────────────────────────────────────────────────────────────
 const JWT_SECRET  = process.env.JWT_SECRET  || 'brownie-do-mig-secret-2025';
@@ -158,7 +159,7 @@ function daysDiff(dateStr) {
 
 function autoClassify(o) {
   if (!o) return o;
-  if (['pago', 'cancelado', 'novo'].includes(o.status) || !o.date) return o;
+  if (['pago', 'cancelado', 'novo', 'n1'].includes(o.status) || !o.date) return o;
   const d = daysDiff(o.date);
   if (d === null) return o;
   if (d < 0) o.status = 'vencido';
@@ -263,6 +264,56 @@ app.post('/api/orders/:id/pay', async (req, res) => {
       ], 'write');
     }
     const { rows } = await db.execute({ sql: 'SELECT * FROM orders WHERE id=?', args: [req.params.id] });
+    res.json(await withSales(rows[0]));
+  } catch (e) { res.status(500).json({ error: e.message }); }
+});
+
+// ── COBRANÇA N1 ───────────────────────────────────────────────────────────────
+// Transfere um card vencido para a cobrança N1 e envia o resumo da dívida
+// por WhatsApp para o responsável (N1_PHONE).
+const N1_PHONE = () => process.env.N1_PHONE || '51997376846';
+
+function fBRL(v)  { return 'R$ ' + (+v || 0).toFixed(2).replace('.', ','); }
+function fDBR(ds) { const m = String(ds || '').match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[3]}/${m[2]}/${m[1]}` : (ds || '—'); }
+
+function buildN1Resumo(o) {
+  const diasVenc = Math.abs(daysDiff(o.date) ?? 0);
+  const compras  = (o.sales || []).map(s => {
+    const itens = (s.items || []).map(i => `${i.qty}x ${i.n} (${fBRL(i.qty * i.p)})`).join(', ') || 'Sem itens';
+    return `• ${fDBR(s.date)} — ${itens} = *${fBRL(s.total)}*`;
+  });
+  return [
+    '🚨 *COBRANÇA N1 — Brownie do Mig*',
+    '',
+    `👤 *Cliente:* ${o.name}`,
+    `📱 *Telefone:* ${o.phone || 'não cadastrado'}`,
+    o.address ? `📍 *Endereço:* ${o.address}` : null,
+    `📅 *Vencido desde:* ${fDBR(o.date)} (${diasVenc} dia${diasVenc === 1 ? '' : 's'} em atraso)`,
+    '',
+    `🧾 *Compras (${compras.length}):*`,
+    ...(compras.length ? compras : ['• Nenhuma compra registrada']),
+    '',
+    `💰 *TOTAL DEVIDO: ${fBRL(o.total)}*`,
+    o.notes ? `\n📝 *Obs:* ${o.notes}` : null,
+  ].filter(l => l !== null).join('\n');
+}
+
+app.post('/api/orders/:id/n1', async (req, res) => {
+  try {
+    const { rows: [row] } = await db.execute({ sql: 'SELECT * FROM orders WHERE id=?', args: [req.params.id] });
+    if (!row) return res.status(404).json({ error: 'Não encontrado' });
+    const o = await withSales(row);
+    if (o.status !== 'vencido') return res.status(400).json({ error: 'Só pedidos vencidos podem ir para a cobrança N1' });
+
+    try {
+      await sendText(N1_PHONE(), buildN1Resumo(o));
+    } catch (e) {
+      const msg = e.response?.data?.response?.message || e.response?.data?.message || e.message;
+      return res.status(502).json({ error: 'Falha ao enviar WhatsApp para o N1: ' + (Array.isArray(msg) ? msg.join(', ') : msg) });
+    }
+    await db.execute({ sql: `UPDATE orders SET status='n1' WHERE id=?`, args: [o.id] });
+
+    const { rows } = await db.execute({ sql: 'SELECT * FROM orders WHERE id=?', args: [o.id] });
     res.json(await withSales(rows[0]));
   } catch (e) { res.status(500).json({ error: e.message }); }
 });

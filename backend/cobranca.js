@@ -119,7 +119,7 @@ async function dispararUnica(db, orderId) {
   // Deriva o status efetivo igual ao autoClassify do server.js
   // (o status salvo no banco pode ser 'confirmado' enquanto a data já venceu)
   let effectiveStatus = order.status;
-  if (!['pago', 'cancelado', 'novo'].includes(order.status) && order.date) {
+  if (!['pago', 'cancelado', 'novo', 'n1'].includes(order.status) && order.date) {
     if (dias > 0) effectiveStatus = 'vencido';
     else          effectiveStatus = 'avencer';
   }

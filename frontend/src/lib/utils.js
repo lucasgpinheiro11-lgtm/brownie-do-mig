@@ -57,6 +57,7 @@ export const STATUS_COLORS = {
   confirmado: '#1976D2',
   avencer:    '#F57F17',
   vencido:    '#C62828',
+  n1:         '#6D4C41',
   pago:       '#2E7D32',
   cancelado:  '#D32F2F',
 };
@@ -66,6 +67,7 @@ export const STATUS_LABELS = {
   confirmado: '✅ Confirmado',
   avencer:    '⏰ A Vencer',
   vencido:    '🔴 Vencido',
+  n1:         '📞 Cobrança N1',
   pago:       '💰 Pago',
   cancelado:  '❌ Cancelado',
 };
