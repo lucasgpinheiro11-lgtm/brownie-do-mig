@@ -6,7 +6,8 @@ const cobranca = require('./cobranca.js');
 const agente   = require('./agente.js');
 const { iniciarScheduler, rodarFluxos } = require('./src/services/scheduler');
 const { retomarExecucoesPendentes }      = require('./src/services/flowEngine');
-const { sendText }                       = require('./src/services/messageSender');
+const wa                                 = require('./src/services/messageSender');
+const crypto                             = require('crypto');
 
 // ── AUTH ──────────────────────────────────────────────────────────────────────
 const JWT_SECRET  = process.env.JWT_SECRET  || 'brownie-do-mig-secret-2025';
@@ -28,7 +29,8 @@ const db = createClient({
 });
 
 app.use(cors({ origin: process.env.FRONTEND_URL || true, credentials: true }));
-app.use(express.json({ limit: '20mb' }));
+// rawBody é guardado para validar a assinatura HMAC do webhook do WA Gateway
+app.use(express.json({ limit: '20mb', verify: (req, _, buf) => { req.rawBody = buf; } }));
 
 // ── LOGIN (público) ───────────────────────────────────────────────────────────
 app.post('/api/auth/login', (req, res) => {
@@ -54,60 +56,30 @@ app.use('/api', (req, res, next) => {
   }
 });
 
-// ── WEBHOOK Evolution API (público — sem auth) ───────────────────────────────
+// ── WEBHOOK WA Gateway (público — sem auth) ──────────────────────────────────
 // GET de diagnóstico — confirma que o endpoint existe e está acessível
-app.get('/api/webhook/evolution', (_, res) => res.json({ ok: true, msg: 'Webhook Evolution API ativo. Configure em Settings → Webhook da instância.' }));
+app.get('/api/webhook/whatsapp', (_, res) => res.json({ ok: true, msg: 'Webhook do WA Gateway ativo. Cadastre esta URL no gateway com o evento message.received.' }));
 
-// ── CONEXÃO WHATSAPP (Evolution API — autenticado) ────────────────────────────
-const EVO_URL      = () => process.env.EVOLUTION_API_URL;
-const EVO_KEY      = () => process.env.EVOLUTION_API_KEY;
-const EVO_INSTANCE = () => process.env.EVOLUTION_INSTANCE_NAME || 'brownie';
-
-async function evoRequest(path, { method = 'GET', body } = {}) {
-  if (!EVO_URL() || !EVO_KEY()) throw new Error('Evolution API não configurada (EVOLUTION_API_URL / EVOLUTION_API_KEY)');
-  const res  = await fetch(`${EVO_URL()}${path}`, {
-    method,
-    headers: { 'Content-Type': 'application/json', apikey: EVO_KEY() },
-    body: body ? JSON.stringify(body) : undefined,
-  });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) {
-    const message = data?.message || data?.error || `Evolution API erro ${res.status}`;
-    throw new Error(Array.isArray(message) ? message.join(', ') : message);
-  }
-  return data;
-}
-
+// ── CONEXÃO WHATSAPP (WA Gateway — autenticado) ───────────────────────────────
 app.get('/api/whatsapp/status', async (_, res) => {
   try {
-    const data = await evoRequest(`/instance/connectionState/${EVO_INSTANCE()}`);
-    res.json(data);
+    res.json({ state: await wa.getState() });
   } catch (e) {
-    res.status(200).json({ instance: { instanceName: EVO_INSTANCE(), state: 'close' } });
+    res.json({ state: 'close', error: e.message });
   }
 });
 
-app.post('/api/whatsapp/connect', async (req, res) => {
+app.post('/api/whatsapp/connect', async (_, res) => {
   try {
-    let data;
-    try {
-      data = await evoRequest('/instance/create', {
-        method: 'POST',
-        body: { instanceName: EVO_INSTANCE(), integration: 'WHATSAPP-BAILEYS', qrcode: true },
-      });
-    } catch {
-      data = await evoRequest(`/instance/connect/${EVO_INSTANCE()}`);
-    }
-    res.json(data);
+    res.json(await wa.connect());
   } catch (e) {
     res.status(502).json({ error: e.message });
   }
 });
 
-app.post('/api/whatsapp/logout', async (req, res) => {
+app.post('/api/whatsapp/logout', async (_, res) => {
   try {
-    const data = await evoRequest(`/instance/logout/${EVO_INSTANCE()}`, { method: 'DELETE' });
-    res.json(data);
+    res.json(await wa.logout());
   } catch (e) {
     res.status(502).json({ error: e.message });
   }
@@ -306,10 +278,9 @@ app.post('/api/orders/:id/n1', async (req, res) => {
     if (o.status !== 'vencido') return res.status(400).json({ error: 'Só pedidos vencidos podem ir para a cobrança N1' });
 
     try {
-      await sendText(N1_PHONE(), buildN1Resumo(o));
+      await wa.sendText(N1_PHONE(), buildN1Resumo(o));
     } catch (e) {
-      const msg = e.response?.data?.response?.message || e.response?.data?.message || e.message;
-      return res.status(502).json({ error: 'Falha ao enviar WhatsApp para o N1: ' + (Array.isArray(msg) ? msg.join(', ') : msg) });
+      return res.status(502).json({ error: 'Falha ao enviar WhatsApp para o N1: ' + e.message });
     }
     await db.execute({ sql: `UPDATE orders SET status='n1' WHERE id=?`, args: [o.id] });
 
@@ -679,41 +650,42 @@ app.post('/api/flows/executar-agora', async (req, res) => {
   } catch (e) { res.status(500).json({ error: e.message }); }
 });
 
-app.post('/api/webhook/evolution', async (req, res) => {
-  // Responde imediatamente (a Evolution API não precisa esperar o processamento)
+app.post('/api/webhook/whatsapp', async (req, res) => {
+  // Responde imediatamente (o gateway não precisa esperar o processamento)
   res.sendStatus(200);
 
-  console.log('[Webhook Evolution] Payload recebido:', JSON.stringify(req.body).slice(0, 400));
+  console.log('[Webhook WA] Payload recebido:', JSON.stringify(req.body).slice(0, 400));
 
-  // Segurança opcional: WEBHOOK_SECRET no env
+  // Segurança opcional: WEBHOOK_SECRET = mesmo "secret" cadastrado no webhook do gateway.
+  // O gateway assina o corpo com HMAC-SHA256 no header X-Webhook-Signature: sha256=<hex>
   const secret = process.env.WEBHOOK_SECRET;
-  if (secret && req.headers['x-webhook-secret'] !== secret) {
-    console.warn('[Webhook Evolution] Token inválido — ignorado');
-    return;
+  if (secret) {
+    const esperado = 'sha256=' + crypto.createHmac('sha256', secret).update(req.rawBody || '').digest('hex');
+    const recebido = String(req.headers['x-webhook-signature'] || '');
+    const ok = recebido.length === esperado.length && crypto.timingSafeEqual(Buffer.from(recebido), Buffer.from(esperado));
+    if (!ok) { console.warn('[Webhook WA] Assinatura inválida — ignorado'); return; }
   }
 
-  const { event, data } = req.body || {};
-  if (event !== 'messages.upsert' || !data) return;
-  if (data.key?.fromMe) return;
+  const msg = wa.parseIncoming(req.body);
+  if (!msg || msg.fromMe || msg.isGroup || !msg.phone) return;
 
-  // ── Aciona o agente de IA (responde o cliente via Evolution API) ───────────
+  // ── Aciona o agente de IA (responde o cliente pelo gateway) ────────────────
   try {
     const { rows: [pausado] } = await db.execute(`SELECT value FROM config WHERE key='agente_pausado'`);
     if (pausado?.value === '1') {
-      console.log('[Webhook Evolution] Agente pausado — ignorando mensagem');
+      console.log('[Webhook WA] Agente pausado — ignorando mensagem');
     } else {
-      const result = await agente.processarMensagem(db, data);
-      console.log('[Webhook Evolution] Resultado:', JSON.stringify(result));
+      const result = await agente.processarMensagem(db, msg);
+      console.log('[Webhook WA] Resultado:', JSON.stringify(result));
     }
   } catch (e) {
-    console.error('[Webhook Evolution] Erro no agente:', e.message, e.stack);
+    console.error('[Webhook WA] Erro no agente:', e.message, e.stack);
   }
 
   // ── Marca cliente como respondeu nas execuções de fluxo ativas ─────────────
   try {
-    const phone   = (data.key?.remoteJid || '').replace('@s.whatsapp.net', '').replace(/\D/g, '');
-    const message = data.message?.conversation || data.message?.extendedTextMessage?.text || '';
-    if (!phone || !message) return;
+    const { phone, texto: message } = msg;
+    if (!message) return;
 
     const { rows: execucoes } = await db.execute({
       sql:  `SELECT fe.id FROM flow_executions fe JOIN orders o ON o.id = fe.card_id WHERE o.phone LIKE ? AND fe.status='em_andamento'`,
@@ -725,9 +697,9 @@ app.post('/api/webhook/evolution', async (req, res) => {
       hist.push({ no_id: 'webhook', executado_em: new Date().toISOString(), resultado: 'cliente_respondeu', detalhes: { mensagem: message } });
       await db.execute({ sql: `UPDATE flow_executions SET historico=? WHERE id=?`, args: [JSON.stringify(hist), exec.id] });
     }
-    console.log(`[Webhook Evolution] Resposta recebida de ${phone}`);
+    console.log(`[Webhook WA] Resposta recebida de ${phone}`);
   } catch (e) {
-    console.error('[Webhook Evolution] Erro ao marcar fluxo:', e.message);
+    console.error('[Webhook WA] Erro ao marcar fluxo:', e.message);
   }
 });
 

@@ -4,6 +4,7 @@
 const fs       = require('fs');
 const path     = require('path');
 const { gerarRespostaClaude } = require('./src/claude-client');
+const wa       = require('./src/services/messageSender');
 
 // ── Carrega regras customizadas do regras.json ────────────────────────────────
 function carregarRegras() {
@@ -95,24 +96,14 @@ function respostaFallback(nome, pix) {
   return `Oi ${nome}! 😊 Vi sua mensagem! ${pix ? `Qualquer dúvida, o Pix é *${pix}*. ` : ''}Me chama que te ajudo! 🙏`;
 }
 
-// ── Envia via Evolution API ───────────────────────────────────────────────────
-async function evolutionSend(phone, message) {
-  const url      = process.env.EVOLUTION_API_URL;
-  const apiKey   = process.env.EVOLUTION_API_KEY;
-  const instance = process.env.EVOLUTION_INSTANCE_NAME || 'brownie';
-  if (!url || !apiKey) { console.warn('[Agente] Evolution API não configurada'); return false; }
-
+// ── Envia via WA Gateway ──────────────────────────────────────────────────────
+async function waSend(phone, message) {
   try {
-    const res = await fetch(`${url}/message/sendText/${instance}`, {
-      method:  'POST',
-      headers: { 'Content-Type': 'application/json', apikey: apiKey },
-      body:    JSON.stringify({ number: phone, text: message }),
-    });
-    const raw = await res.text();
-    console.log('[Agente] Evolution API send →', res.status, raw.slice(0, 120));
-    return res.ok;
+    await wa.sendText(phone, message);
+    console.log('[Agente] WA Gateway send → ok', phone);
+    return true;
   } catch (e) {
-    console.error('[Agente] Evolution API send error:', e.message);
+    console.error('[Agente] WA Gateway send error:', e.message);
     return false;
   }
 }
@@ -151,7 +142,7 @@ async function buscarHistorico(db, phone) {
 }
 
 // ── Busca pedido pendente pelo telefone ───────────────────────────────────────
-// Lida com o problema do "9" extra: a Evolution API pode enviar 8 dígitos (ex: 5181889218)
+// Lida com o problema do "9" extra: o WhatsApp pode enviar 8 dígitos (ex: 5181889218)
 // enquanto o pedido foi cadastrado com 9 dígitos (ex: 51981889218) ou vice-versa.
 async function buscarPedidoPendente(db, phone) {
   const norm = normPhone(phone);
@@ -206,11 +197,11 @@ async function retomarAutomacao(db, phone) {
 }
 
 // ── Ponto de entrada principal ────────────────────────────────────────────────
-// `data` é o objeto `data` do evento "messages.upsert" da Evolution API:
-// { key: { remoteJid, fromMe, id }, message: { conversation | extendedTextMessage | imageMessage | documentMessage | videoMessage } }
+// `data` é a mensagem já normalizada por messageSender.parseIncoming:
+// { id, phone, fromMe, isGroup, texto, temMidia, legenda }
 async function processarMensagem(db, data) {
   // ── Idempotência ──────────────────────────────────────────────────────────
-  const msgId = data.key?.id || '';
+  const msgId = data.id || '';
   if (msgId && processados.has(msgId)) {
     console.log('[Agente] Duplicado ignorado:', msgId);
     return { ignorado: true };
@@ -221,22 +212,17 @@ async function processarMensagem(db, data) {
   }
 
   // ── Filtros básicos ───────────────────────────────────────────────────────
-  if (data.key?.fromMe === true || data.key?.fromMe === 'true')
-    return { ignorado: true, motivo: 'fromMe' };
+  if (data.fromMe) return { ignorado: true, motivo: 'fromMe' };
+  if (data.isGroup) return { ignorado: true, motivo: 'grupo' };
 
-  const rawJid = data.key?.remoteJid || '';
-  if (rawJid.endsWith('@g.us'))
-    return { ignorado: true, motivo: 'grupo' };
-
-  const rawPhone = rawJid.replace('@s.whatsapp.net', '');
+  const rawPhone = data.phone || '';
   const phone    = normPhone(rawPhone);
   if (!phone) return { erro: 'telefone inválido', rawPhone };
 
   // ── Detecta tipo de mídia (imagem/documento = possível comprovante) ─────────
-  const msg = data.message || {};
-  const temImagem   = !!(msg.imageMessage || msg.documentMessage || msg.videoMessage);
-  const textoBase   = (msg.conversation || msg.extendedTextMessage?.text || msg.imageMessage?.caption || msg.documentMessage?.caption || '').trim();
-  const legendaImagem = msg.imageMessage?.caption || msg.documentMessage?.caption || '';
+  const temImagem     = !!data.temMidia;
+  const textoBase     = (data.texto || '').trim();
+  const legendaImagem = data.legenda || '';
 
   // Texto final: se veio imagem sem texto, sinaliza internamente
   const texto = textoBase || (temImagem ? '[COMPROVANTE_IMAGEM]' : '');
@@ -273,7 +259,7 @@ async function processarMensagem(db, data) {
     const resposta = `Recebi o comprovante, obrigado ${nome}! 😊\n\nVou encaminhar para nossa equipe conferir. Assim que validarem, você recebe a confirmação da quitação. 🙏`;
     console.log('[Agente] Comprovante (imagem) recebido');
     await logMsg(db, phone, order.id, 'saida', resposta, 'regra');
-    await evolutionSend(phone, resposta);
+    await waSend(phone, resposta);
     return { processado: true, phone, orderId: order.id, fonte: 'regra', resposta };
   }
 
@@ -307,7 +293,7 @@ async function processarMensagem(db, data) {
   console.log(`[Agente] → ${phone} [${fonte}]: "${resposta.slice(0, 80)}"`);
 
   await logMsg(db, phone, order.id, 'saida', resposta, fonte);
-  await evolutionSend(phone, resposta);
+  await waSend(phone, resposta);
 
   return { processado: true, phone, orderId: order.id, fonte, resposta };
 }

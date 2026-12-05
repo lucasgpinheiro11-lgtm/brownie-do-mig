@@ -4,8 +4,8 @@ import { useApp } from '../context/AppContext.jsx';
 import * as api from '../lib/api.js';
 
 const POLL_INTERVAL_MS = 3000;
-// O QR Code da Evolution API expira rapidamente — busca um novo periodicamente
-// enquanto a instância não conectar, para o usuário nunca escanear um QR vencido.
+// O QR Code do WhatsApp expira rapidamente — busca um novo periodicamente
+// enquanto a sessão não conectar, para o usuário nunca escanear um QR vencido.
 const QR_REFRESH_MS = 25000;
 
 export function WaConnectModal({ isOpen, onClose }) {
@@ -15,6 +15,7 @@ export function WaConnectModal({ isOpen, onClose }) {
   const [loading, setLoading] = useState(false);
   const pollRef      = useRef(null);
   const qrRefreshRef  = useRef(null);
+  const hasQrRef      = useRef(false);
 
   function stopPolling() {
     if (pollRef.current) {
@@ -30,13 +31,15 @@ export function WaConnectModal({ isOpen, onClose }) {
   async function checkStatus() {
     try {
       const data  = await api.getWhatsAppStatus();
-      const state = data?.instance?.state;
+      const state = data?.state;
       if (state === 'open') {
         setStatus('open');
         setQrCode(null);
         stopPolling();
       } else if (state === 'connecting') {
         setStatus('connecting');
+        // A sessão pode levar alguns segundos para gerar o primeiro QR
+        if (pollRef.current && !hasQrRef.current) fetchQr(false);
       } else {
         setStatus('idle');
       }
@@ -53,9 +56,14 @@ export function WaConnectModal({ isOpen, onClose }) {
 
   async function fetchQr(showErrors = true) {
     try {
-      const data   = await api.connectWhatsApp();
-      const base64 = data?.qrcode?.base64 || data?.base64;
-      if (base64) setQrCode(base64);
+      const data = await api.connectWhatsApp();
+      if (data?.state === 'open') {
+        setStatus('open');
+        setQrCode(null);
+        stopPolling();
+        return;
+      }
+      if (data?.base64) { setQrCode(data.base64); hasQrRef.current = true; }
       setStatus('connecting');
     } catch (e) {
       if (showErrors) toast('❌ ' + e.message);
@@ -64,6 +72,7 @@ export function WaConnectModal({ isOpen, onClose }) {
 
   async function handleConnect() {
     setLoading(true);
+    hasQrRef.current = false;
     try {
       await fetchQr();
       stopPolling();

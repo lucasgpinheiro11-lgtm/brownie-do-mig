@@ -1,7 +1,5 @@
-// ── Serviço de Cobranças via Evolution API ───────────────────────────────────
-const EVOLUTION_URL      = () => process.env.EVOLUTION_API_URL;
-const EVOLUTION_KEY      = () => process.env.EVOLUTION_API_KEY;
-const EVOLUTION_INSTANCE = () => process.env.EVOLUTION_INSTANCE_NAME || 'brownie';
+// ── Serviço de Cobranças via WA Gateway ──────────────────────────────────────
+const wa = require('./src/services/messageSender');
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 function uid() { return 'cb' + Date.now() + Math.random().toString(36).slice(2, 5); }
@@ -69,27 +67,6 @@ function interpolate(mensagem, order, dias, pixKey, sales = []) {
     .replace(/\{extrato\}/gi, extrato);
 }
 
-// ── Evolution API send ────────────────────────────────────────────────────────
-async function sendEvolution(phone, message) {
-  if (!EVOLUTION_URL() || !EVOLUTION_KEY())
-    throw new Error('Credenciais Evolution API não configuradas (EVOLUTION_API_URL / EVOLUTION_API_KEY)');
-  const url     = `${EVOLUTION_URL()}/message/sendText/${EVOLUTION_INSTANCE()}`;
-  const payload = { number: phone, text: message };
-  console.log('Payload Evolution API:', JSON.stringify(payload));
-  const res     = await fetch(url, {
-    method:  'POST',
-    headers: { 'Content-Type': 'application/json', apikey: EVOLUTION_KEY() },
-    body:    JSON.stringify(payload),
-  });
-  const rawText = await res.text();
-  console.log('Resposta Evolution API:', rawText);
-  if (!res.ok) {
-    const err = JSON.parse(rawText || '{}');
-    throw new Error(err.message || err.error || `Evolution API erro ${res.status}`);
-  }
-  return JSON.parse(rawText);
-}
-
 // ── Log ───────────────────────────────────────────────────────────────────────
 async function logCobranca(db, orderId, mensagem, status, tentativa) {
   await db.execute({
@@ -133,7 +110,7 @@ async function dispararUnica(db, orderId) {
   const mensagem = interpolate(tmpl.mensagem, order, dias, pixKey, sales);
 
   try {
-    await sendEvolution(phone, mensagem);
+    await wa.sendText(phone, mensagem);
     await logCobranca(db, orderId, mensagem, 'enviado', tentativa);
     return { enviado: true, mensagem, tentativa, phone };
   } catch (e) {
@@ -191,7 +168,7 @@ async function dispararTodas(db) {
 
     const mensagem = interpolate(tmpl.mensagem, order, dias, pixKey, salesMap[order.id] || []);
     try {
-      await sendEvolution(phone, mensagem);
+      await wa.sendText(phone, mensagem);
       await logCobranca(db, order.id, mensagem, 'enviado', tentativa);
       enviados++;
       results.push({ name: order.name, status: 'enviado', tentativa, dias });
