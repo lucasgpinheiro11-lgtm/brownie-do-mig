@@ -56,12 +56,28 @@ async function sendMedia(phone, mediaUrl, caption = '') {
 // Estado normalizado: 'open' (conectado) | 'connecting' | 'close'
 const STATE = { Connected: 'open', Connecting: 'connecting', Disconnected: 'close' };
 
+// Para chaves que não são de SUPERADMIN, o gateway responde 403 (e não 404)
+// quando a sessão não existe — os dois casos significam "sessão indisponível"
 async function getSession() {
   try {
     return unwrap(await request(`/sessions/${sessionId()}`));
   } catch (e) {
-    if (e.status === 404) return null;
+    if (e.status === 404 || e.status === 403) return null;
     throw e;
+  }
+}
+
+async function createSession() {
+  try {
+    await request('/sessions', { method: 'POST', body: { name: 'Brownie do Mig', sessionId: sessionId() } });
+  } catch (e) {
+    const lista = await request('/sessions').then(unwrap).catch(() => []);
+    const ids   = (Array.isArray(lista) ? lista : []).map(s => s.sessionId).filter(Boolean);
+    throw new Error(
+      `Não foi possível criar a sessão "${sessionId()}" no gateway (${e.message}). ` +
+      `Ela pode já existir em outra conta do gateway: use a API key dessa conta ou defina outro WA_GATEWAY_SESSION.` +
+      (ids.length ? ` Sessões disponíveis para esta chave: ${ids.join(', ')}.` : '')
+    );
   }
 }
 
@@ -74,7 +90,7 @@ async function getState() {
 async function connect() {
   let s = await getSession();
   if (!s) {
-    await request('/sessions', { method: 'POST', body: { name: 'Brownie do Mig', sessionId: sessionId() } });
+    await createSession();
     s = await getSession();
   }
   if (s?.status === 'Connected') return { state: 'open', base64: null };
