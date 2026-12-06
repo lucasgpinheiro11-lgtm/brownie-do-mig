@@ -7,7 +7,6 @@
 
 function baseURL()   { return (process.env.WA_GATEWAY_URL || 'https://wa-gateway-dmy8.onrender.com').replace(/\/+$/, '').replace(/\/api$/, ''); }
 function apiKey()    { return process.env.WA_GATEWAY_API_KEY; }
-function sessionId() { return process.env.WA_GATEWAY_SESSION || 'brownie'; }
 
 async function request(path, { method = 'GET', body } = {}) {
   if (!apiKey()) throw new Error('WA Gateway não configurado (WA_GATEWAY_API_KEY)');
@@ -37,16 +36,37 @@ function formatPhone(phone) {
 
 function toJid(phone) { return encodeURIComponent(`${formatPhone(phone)}@s.whatsapp.net`); }
 
+// ── Qual sessão usar ──────────────────────────────────────────────────────────
+// WA_GATEWAY_SESSION fixa a sessão. Sem ela, usa a sessão já conectada da conta
+// da API key (ou a primeira disponível); se a conta não tiver nenhuma, "brownie".
+const DEFAULT_SESSION = 'brownie';
+const CACHE_MS = 5 * 60 * 1000;
+let cache = { id: null, at: 0 };
+
+async function listSessions() {
+  const r = unwrap(await request('/sessions'));
+  return Array.isArray(r) ? r : [];
+}
+
+async function sessionId({ refresh = false } = {}) {
+  if (process.env.WA_GATEWAY_SESSION) return process.env.WA_GATEWAY_SESSION;
+  if (!refresh && cache.id && Date.now() - cache.at < CACHE_MS) return cache.id;
+  const lista   = await listSessions();
+  const escolha = lista.find(s => state(s) === 'open') || lista.find(s => s.sessionId === DEFAULT_SESSION) || lista[0];
+  cache = { id: escolha?.sessionId || DEFAULT_SESSION, at: Date.now() };
+  return cache.id;
+}
+
 // ── Envio ─────────────────────────────────────────────────────────────────────
 async function sendText(phone, text) {
-  return unwrap(await request(`/messages/${sessionId()}/${toJid(phone)}/send`, {
+  return unwrap(await request(`/messages/${await sessionId()}/${toJid(phone)}/send`, {
     method: 'POST',
     body:   { message: { text } },
   }));
 }
 
 async function sendMedia(phone, mediaUrl, caption = '') {
-  return unwrap(await request(`/messages/${sessionId()}/${toJid(phone)}/send`, {
+  return unwrap(await request(`/messages/${await sessionId()}/${toJid(phone)}/send`, {
     method: 'POST',
     body:   { message: { image: { url: mediaUrl }, caption } },
   }));
@@ -54,27 +74,33 @@ async function sendMedia(phone, mediaUrl, caption = '') {
 
 // ── Sessão (conexão via QR Code) ──────────────────────────────────────────────
 // Estado normalizado: 'open' (conectado) | 'connecting' | 'close'
-const STATE = { Connected: 'open', Connecting: 'connecting', Disconnected: 'close' };
+// O gateway grava CONNECTED | SCAN_QR | STOPPED | DISCONNECTED | LOGGED_OUT
+// (a documentação dele cita Connected/Connecting/Disconnected — aceita os dois)
+function state(s) {
+  const st = String(s?.status || '').toUpperCase();
+  if (st === 'CONNECTED') return 'open';
+  if (st === 'SCAN_QR' || st === 'CONNECTING') return 'connecting';
+  return 'close';
+}
 
 // Para chaves que não são de SUPERADMIN, o gateway responde 403 (e não 404)
 // quando a sessão não existe — os dois casos significam "sessão indisponível"
-async function getSession() {
+async function getSession(id) {
   try {
-    return unwrap(await request(`/sessions/${sessionId()}`));
+    return unwrap(await request(`/sessions/${id}`));
   } catch (e) {
     if (e.status === 404 || e.status === 403) return null;
     throw e;
   }
 }
 
-async function createSession() {
+async function createSession(id) {
   try {
-    await request('/sessions', { method: 'POST', body: { name: 'Brownie do Mig', sessionId: sessionId() } });
+    await request('/sessions', { method: 'POST', body: { name: 'Brownie do Mig', sessionId: id } });
   } catch (e) {
-    const lista = await request('/sessions').then(unwrap).catch(() => []);
-    const ids   = (Array.isArray(lista) ? lista : []).map(s => s.sessionId).filter(Boolean);
+    const ids = (await listSessions().catch(() => [])).map(s => s.sessionId).filter(Boolean);
     throw new Error(
-      `Não foi possível criar a sessão "${sessionId()}" no gateway (${e.message}). ` +
+      `Não foi possível criar a sessão "${id}" no gateway (${e.message}). ` +
       `Ela pode já existir em outra conta do gateway: use a API key dessa conta ou defina outro WA_GATEWAY_SESSION.` +
       (ids.length ? ` Sessões disponíveis para esta chave: ${ids.join(', ')}.` : '')
     );
@@ -82,23 +108,24 @@ async function createSession() {
 }
 
 async function getState() {
-  const s = await getSession();
-  return STATE[s?.status] || 'close';
+  const s = await getSession(await sessionId({ refresh: true }));
+  return state(s);
 }
 
 // Garante que a sessão existe e está iniciada, e devolve o QR Code (data URL base64)
 async function connect() {
-  let s = await getSession();
+  const id = await sessionId({ refresh: true });
+  let s = await getSession(id);
   if (!s) {
-    await createSession();
-    s = await getSession();
+    await createSession(id);
+    s = await getSession(id);
   }
-  if (s?.status === 'Connected') return { state: 'open', base64: null };
-  if (s?.status === 'Disconnected') {
-    await request(`/sessions/${sessionId()}/start`, { method: 'POST' }).catch(() => {});
+  if (state(s) === 'open') return { state: 'open', base64: null };
+  if (state(s) === 'close') {
+    await request(`/sessions/${id}/start`, { method: 'POST' }).catch(() => {});
   }
   try {
-    const qr = unwrap(await request(`/sessions/${sessionId()}/qr`));
+    const qr = unwrap(await request(`/sessions/${id}/qr`));
     return { state: 'connecting', base64: qr?.base64 || null };
   } catch (e) {
     // 404 = QR ainda não gerado (sessão iniciando) · 400 = já conectado
@@ -109,7 +136,7 @@ async function connect() {
 }
 
 async function logout() {
-  return unwrap(await request(`/sessions/${sessionId()}/logout`, { method: 'POST' }));
+  return unwrap(await request(`/sessions/${await sessionId()}/logout`, { method: 'POST' }));
 }
 
 // ── Webhook recebido ──────────────────────────────────────────────────────────
@@ -117,7 +144,8 @@ async function logout() {
 // { id, phone, fromMe, isGroup, texto, temMidia, legenda } — ou null se não for mensagem.
 function parseIncoming(body) {
   if (body?.event !== 'message.received' || !body.data) return null;
-  if (body.sessionId && body.sessionId !== sessionId()) return null;
+  const atual = process.env.WA_GATEWAY_SESSION || cache.id;
+  if (body.sessionId && atual && body.sessionId !== atual) return null;
   const d       = body.data;
   const jid     = d.from || d.key?.remoteJid || '';
   const midia   = ['IMAGE', 'DOCUMENT', 'VIDEO'].includes(d.type);
